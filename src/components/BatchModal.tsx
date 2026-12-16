@@ -83,6 +83,7 @@ export const BatchModal: React.FC<BatchModalProps> = ({
 
         if (strategy === 'ai') {
           const res = await aiSegmentationClient.runSegmentation({
+            modelId: 'isnet',
             rgba: doc.workRgba,
             width: doc.workWidth,
             height: doc.workHeight,

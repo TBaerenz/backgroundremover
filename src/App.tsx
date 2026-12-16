@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AiModelId,
   InferenceBackend,
   LoadedImageDocument,
   ModelCacheState,
@@ -11,10 +12,10 @@ import {
   loadImageFileToDocument,
 } from './utils/canvasRender';
 import {
+  AI_MODELS,
   canShowPrivacyNudge,
   clearAllModelCaches,
   getCachedModelInfo,
-  MODEL_APPROX_BYTES,
   readPrivacyNudgeState,
   recordPrivacyNudgeShown,
 } from './utils/modelCache';
@@ -33,6 +34,7 @@ export function App() {
   const [startError, setStartError] = useState<string | null>(null);
 
   // Privacy & AI Cache State (0 MB loaded initially!)
+  const [selectedModelId, setSelectedModelId] = useState<AiModelId>('isnet');
   const [cacheState, setCacheState] = useState<ModelCacheState>('unknown');
   const [cachedBytes, setCachedBytes] = useState(0);
   const [backend, setBackend] = useState<InferenceBackend>('unknown');
@@ -44,7 +46,7 @@ export function App() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiProgress, setAiProgress] = useState<ModelDownloadProgress>({
     loadedBytes: 0,
-    totalBytes: MODEL_APPROX_BYTES,
+    totalBytes: AI_MODELS.isnet.approxBytes,
     percent: 0,
     phase: 'downloading',
   });
@@ -61,18 +63,21 @@ export function App() {
 
   const nudgeTimerRef = useRef<number | null>(null);
 
+  const refreshCacheInfo = useCallback(async () => {
+    const info = await getCachedModelInfo();
+    if (info.cached) {
+      setCacheState('cached');
+      setCachedBytes(info.size);
+    } else {
+      setCacheState('not-cached');
+      setCachedBytes(0);
+    }
+  }, []);
+
   // Check IndexedDB cache metadata only (does not download anything!)
   useEffect(() => {
-    void getCachedModelInfo().then((info) => {
-      if (info.cached) {
-        setCacheState('cached');
-        setCachedBytes(info.size);
-      } else {
-        setCacheState('not-cached');
-        setCachedBytes(0);
-      }
-    });
-  }, []);
+    void refreshCacheInfo();
+  }, [refreshCacheInfo]);
 
   // Optional ?autostart=1 test entry for automated verification
   useEffect(() => {
@@ -164,22 +169,25 @@ export function App() {
 
   const handleRunAiRemoval = async () => {
     if (!doc || aiBusy) return;
+    const modelCfg = AI_MODELS[selectedModelId];
+    const specificCache = await getCachedModelInfo(selectedModelId);
+
     setAiBusy(true);
     setAiDialogOpen(true);
     setStatusBanner(null);
 
-    if (cacheState !== 'cached') {
+    if (!specificCache.cached) {
       setCacheState('downloading');
       setAiProgress({
         loadedBytes: 0,
-        totalBytes: MODEL_APPROX_BYTES,
+        totalBytes: modelCfg.approxBytes,
         percent: 0,
         phase: 'downloading',
       });
     } else {
       setAiProgress({
-        loadedBytes: cachedBytes || MODEL_APPROX_BYTES,
-        totalBytes: cachedBytes || MODEL_APPROX_BYTES,
+        loadedBytes: specificCache.size || modelCfg.approxBytes,
+        totalBytes: specificCache.size || modelCfg.approxBytes,
         percent: 100,
         phase: 'inferring',
       });
@@ -197,21 +205,22 @@ export function App() {
 
     try {
       const res = await aiSegmentationClient.runSegmentation({
+        modelId: selectedModelId,
         rgba: doc.workRgba,
         width: doc.workWidth,
         height: doc.workHeight,
         onProgress: (p) => setAiProgress(p),
-        onModelCached: (size) => {
-          setCacheState('cached');
-          setCachedBytes(size);
+        onModelCached: () => {
+          void refreshCacheInfo();
         },
         onBackendDetected: (b) => setBackend(b),
       });
 
       handleUpdateMask(res.mask);
+      void refreshCacheInfo();
       setStatusBanner({
         kind: 'success',
-        text: `Motiv lokal über ${
+        text: `Motiv lokal mit ${AI_MODELS[res.modelId].shortLabel} über ${
           res.backend === 'webgpu' ? 'WebGPU' : 'WebAssembly (Single-Thread)'
         } freigestellt — 0 Bytes Bilddaten gesendet.`,
       });
@@ -231,10 +240,7 @@ export function App() {
               : 'KI-Freistellung konnte nicht ausgeführt werden. Du kannst Zauberstab, Schachbrett-Entferner oder Lasso nutzen.',
         });
       }
-      // Re-verify cache state cleanly
-      const info = await getCachedModelInfo();
-      setCacheState(info.cached ? 'cached' : 'not-cached');
-      setCachedBytes(info.size);
+      await refreshCacheInfo();
     } finally {
       clearNudgeTimer();
       setAiBusy(false);
@@ -257,6 +263,8 @@ export function App() {
     setBackend('unknown');
   };
 
+  const interactionBlocked = aiDialogOpen || privacyOpen || batchOpen;
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#0b0d10] text-slate-100">
       {!doc ? (
@@ -276,8 +284,11 @@ export function App() {
           onRedo={handleRedo}
           canUndo={historyIndex > 0}
           canRedo={historyIndex < history.length - 1}
+          selectedModelId={selectedModelId}
+          onSelectModelId={setSelectedModelId}
           onRunAiRemoval={() => void handleRunAiRemoval()}
           aiBusy={aiBusy}
+          interactionBlocked={interactionBlocked}
           statusBanner={statusBanner}
           onDismissBanner={() => setStatusBanner(null)}
           onLoadNewImage={(file) => void handleLoadFile(file)}
@@ -303,6 +314,7 @@ export function App() {
 
       <AiDownloadModal
         open={aiDialogOpen}
+        modelId={selectedModelId}
         progress={aiProgress}
         onCancel={handleCancelAi}
       />
@@ -321,9 +333,8 @@ export function App() {
           setBatchOpen(false);
           setBatchInitialFiles(undefined);
         }}
-        onModelCached={(size) => {
-          setCacheState('cached');
-          setCachedBytes(size);
+        onModelCached={() => {
+          void refreshCacheInfo();
         }}
         initialFiles={batchInitialFiles}
       />

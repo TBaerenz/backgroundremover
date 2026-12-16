@@ -1,7 +1,12 @@
-import { InferenceBackend, ModelDownloadProgress } from '../types/editor';
-import { MODEL_PATH } from './modelCache';
+import {
+  AiModelId,
+  InferenceBackend,
+  ModelDownloadProgress,
+} from '../types/editor';
+import { AI_MODELS } from './modelCache';
 
 export interface RunSegmentationOptions {
+  modelId?: AiModelId;
   rgba: Uint8ClampedArray;
   width: number;
   height: number;
@@ -28,12 +33,14 @@ class AiSegmentationClient {
   public runSegmentation(options: RunSegmentationOptions): Promise<{
     mask: Uint8Array;
     backend: InferenceBackend;
+    modelId: AiModelId;
   }> {
     const worker = this.ensureWorker();
+    const modelId: AiModelId = options.modelId || 'isnet';
     const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     this.activeJobId = jobId;
 
-    const modelUrl = new URL(MODEL_PATH, window.location.href).href;
+    const modelUrl = new URL(AI_MODELS[modelId].path, window.location.href).href;
     const ortBaseUrl = new URL('./ort/', window.location.href).href;
     const rgbaCopy = new Uint8ClampedArray(options.rgba);
 
@@ -67,6 +74,7 @@ class AiSegmentationClient {
           resolve({
             mask: new Uint8Array(data.mask as ArrayBuffer),
             backend: data.backend || 'wasm-single',
+            modelId: data.modelId || modelId,
           });
         } else if (data.type === 'aborted') {
           cleanup();
@@ -100,6 +108,7 @@ class AiSegmentationClient {
         {
           type: 'run',
           jobId,
+          modelId,
           rgba: rgbaCopy.buffer,
           width: options.width,
           height: options.height,

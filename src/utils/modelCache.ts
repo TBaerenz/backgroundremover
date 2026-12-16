@@ -1,8 +1,47 @@
+import { AiModelId } from '../types/editor';
+
 export const MODEL_DB_NAME = 'schulhub-bg-remover-cache';
 export const MODEL_STORE_NAME = 'models';
-export const MODEL_CACHE_KEY = 'u2netp-v1';
-export const MODEL_PATH = './models/u2netp.onnx';
-export const MODEL_APPROX_BYTES = 4_574_861;
+
+export interface AiModelConfig {
+  id: AiModelId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  path: string;
+  cacheKey: string;
+  approxBytes: number;
+  inputSize: number;
+  mean: [number, number, number];
+  std: [number, number, number];
+}
+
+export const AI_MODELS: Record<AiModelId, AiModelConfig> = {
+  isnet: {
+    id: 'isnet',
+    label: 'IS-Net / RMBG-1.4 (Empfohlen · 42,3 MB)',
+    shortLabel: 'IS-Net (42,3 MB)',
+    description: 'Hohe Präzision (1024×1024) für Personen, Haare, Tiere und komplexe Hintergründe.',
+    path: './models/isnet-rmbg.onnx',
+    cacheKey: 'isnet-rmbg-v1',
+    approxBytes: 44_403_226,
+    inputSize: 1024,
+    mean: [0.5, 0.5, 0.5],
+    std: [1, 1, 1],
+  },
+  u2netp: {
+    id: 'u2netp',
+    label: 'U²-Netp (Ultraleicht · 4,4 MB)',
+    shortLabel: 'U²-Netp (4,4 MB)',
+    description: 'Sehr kleiner Download für langsames Schul-WLAN und einfache Objekte.',
+    path: './models/u2netp.onnx',
+    cacheKey: 'u2netp-v1',
+    approxBytes: 4_574_861,
+    inputSize: 320,
+    mean: [0.485, 0.456, 0.406],
+    std: [0.229, 0.224, 0.225],
+  },
+};
 
 export function formatMegabytes(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -80,24 +119,43 @@ export interface CachedModelRecord {
   cachedAt: number;
 }
 
-export async function getCachedModelInfo(): Promise<{
+export async function getCachedModelInfo(modelId?: AiModelId): Promise<{
   cached: boolean;
   size: number;
 }> {
   if (typeof indexedDB === 'undefined') return { cached: false, size: 0 };
   try {
     const db = await openModelDb();
+    if (modelId) {
+      const key = AI_MODELS[modelId].cacheKey;
+      return await new Promise((resolve) => {
+        const tx = db.transaction(MODEL_STORE_NAME, 'readonly');
+        const store = tx.objectStore(MODEL_STORE_NAME);
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const rec = req.result as CachedModelRecord | undefined;
+          if (rec && rec.bytes && rec.bytes.byteLength > 0) {
+            resolve({ cached: true, size: rec.size || rec.bytes.byteLength });
+          } else {
+            resolve({ cached: false, size: 0 });
+          }
+        };
+        req.onerror = () => resolve({ cached: false, size: 0 });
+      });
+    }
+
+    // Aggregate all cached models if no specific modelId requested
     return await new Promise((resolve) => {
       const tx = db.transaction(MODEL_STORE_NAME, 'readonly');
       const store = tx.objectStore(MODEL_STORE_NAME);
-      const req = store.get(MODEL_CACHE_KEY);
+      const req = store.getAll();
       req.onsuccess = () => {
-        const rec = req.result as CachedModelRecord | undefined;
-        if (rec && rec.bytes && rec.bytes.byteLength > 0) {
-          resolve({ cached: true, size: rec.size || rec.bytes.byteLength });
-        } else {
-          resolve({ cached: false, size: 0 });
+        const rows = (req.result || []) as CachedModelRecord[];
+        let total = 0;
+        for (const r of rows) {
+          if (r?.bytes?.byteLength) total += r.size || r.bytes.byteLength;
         }
+        resolve({ cached: total > 0, size: total });
       };
       req.onerror = () => resolve({ cached: false, size: 0 });
     });
@@ -113,7 +171,7 @@ export async function clearAllModelCaches(): Promise<void> {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(MODEL_STORE_NAME, 'readwrite');
         const store = tx.objectStore(MODEL_STORE_NAME);
-        const req = store.delete(MODEL_CACHE_KEY);
+        const req = store.clear();
         req.onsuccess = () => resolve();
         req.onerror = () => reject(req.error);
       });

@@ -22,8 +22,11 @@ import {
   X,
   Check,
   RotateCcw,
+  ArrowRight,
+  Lightbulb,
 } from 'lucide-react';
 import {
+  AiModelId,
   AspectPreset,
   CreativeExtrasSettings,
   CropSettings,
@@ -44,6 +47,7 @@ import {
   canvasToPngUint8Array,
   renderFinalCompositionCanvas,
 } from '../utils/canvasRender';
+import { AI_MODELS } from '../utils/modelCache';
 import { ToolHelpPopover } from './ToolHelpPopover';
 
 interface EditorWorkspaceProps {
@@ -53,8 +57,11 @@ interface EditorWorkspaceProps {
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  selectedModelId: AiModelId;
+  onSelectModelId: (id: AiModelId) => void;
   onRunAiRemoval: () => void;
   aiBusy: boolean;
+  interactionBlocked: boolean;
   statusBanner: { kind: 'info' | 'success' | 'warning'; text: string } | null;
   onDismissBanner: () => void;
   onLoadNewImage: (file: File) => void;
@@ -96,14 +103,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onRedo,
   canUndo,
   canRedo,
+  selectedModelId,
+  onSelectModelId,
   onRunAiRemoval,
   aiBusy,
+  interactionBlocked,
   statusBanner,
   onDismissBanner,
   onLoadNewImage,
   onOpenBatch,
 }) => {
-  const [tool, setTool] = useState<ToolMode>('wand');
+  const [tool, setTool] = useState<ToolMode | null>('wand');
   const [previewBg, setPreviewBg] = useState<PreviewBackground>('checkerboard');
 
   // Tool options
@@ -129,6 +139,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [splitPercent, setSplitPercent] = useState(50);
   const [inspectorOpenMobile, setInspectorOpenMobile] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [refinementHintDismissed, setRefinementHintDismissed] = useState(false);
+  const [highlightRefinement, setHighlightRefinement] = useState(false);
 
   // Interactive stroke / lasso state
   const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
@@ -339,10 +351,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (interactionBlocked) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
       ) {
         return;
       }
@@ -376,7 +391,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         onUpdateMask(next);
         setLassoPoints([]);
       } else if (e.key === 'Escape') {
-        setLassoPoints([]);
+        if (lassoPoints.length > 0) {
+          setLassoPoints([]);
+        } else {
+          isDrawingRef.current = false;
+          setLoupeActive(false);
+          setTool(null);
+        }
       }
     };
 
@@ -392,13 +413,37 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [onUndo, onRedo, tool, lassoPoints, doc.baseMask, doc.workWidth, doc.workHeight, lassoMode, onUpdateMask]);
+  }, [
+    interactionBlocked,
+    onUndo,
+    onRedo,
+    tool,
+    lassoPoints,
+    doc.baseMask,
+    doc.workWidth,
+    doc.workHeight,
+    lassoMode,
+    onUpdateMask,
+  ]);
 
-  const clientToImagePoint = (clientX: number, clientY: number): Point2D | null => {
+  const clientToImagePoint = (
+    clientX: number,
+    clientY: number,
+    requireInside = false
+  ): Point2D | null => {
     const canvas = displayCanvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
+    if (
+      requireInside &&
+      (clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom)
+    ) {
+      return null;
+    }
     const x = ((clientX - rect.left) / rect.width) * doc.workWidth;
     const y = ((clientY - rect.top) / rect.height) * doc.workHeight;
     return {
@@ -420,10 +465,20 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setLassoPoints([]);
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (splitCompare && e.target instanceof HTMLElement && e.target.dataset.splitHandle === 'true') {
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (interactionBlocked) return;
+
+    if (
+      splitCompare &&
+      e.target instanceof HTMLElement &&
+      e.target.dataset.splitHandle === 'true'
+    ) {
       isDraggingSplitRef.current = true;
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer events
+      }
       return;
     }
 
@@ -435,12 +490,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         panX: pan.x,
         panY: pan.y,
       };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer events
+      }
+    }
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (interactionBlocked) return;
+    if (spacePressed || tool === 'pan' || e.button === 1) {
+      // Allow viewport pan handler to pick this up
       return;
     }
+    if (e.button !== 0 || tool === null) return;
 
-    const pt = clientToImagePoint(e.clientX, e.clientY);
+    const pt = clientToImagePoint(e.clientX, e.clientY, true);
     if (!pt) return;
+
+    e.stopPropagation();
 
     if (tool === 'wand') {
       const next = floodFillMask(
@@ -481,7 +550,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     if (tool === 'lasso-free') {
       isDrawingRef.current = true;
       setLassoPoints([pt]);
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      try {
+        viewportRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer events
+      }
       return;
     }
 
@@ -500,11 +573,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       );
       previewMaskRef.current = next;
       void renderPreview(next);
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      try {
+        viewportRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer events
+      }
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (interactionBlocked) return;
+
     if (isDraggingSplitRef.current && displayCanvasRef.current) {
       const rect = displayCanvasRef.current.getBoundingClientRect();
       const pct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
@@ -520,15 +599,20 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       return;
     }
 
-    const pt = clientToImagePoint(e.clientX, e.clientY);
-    if (pt) setHoverPoint(pt);
+    const insidePt = clientToImagePoint(e.clientX, e.clientY, true);
+    if (!isDrawingRef.current) {
+      setHoverPoint(insidePt);
+      return;
+    }
 
-    if (!isDrawingRef.current || !pt) return;
+    const clampedPt = clientToImagePoint(e.clientX, e.clientY, false);
+    if (!clampedPt) return;
+    setHoverPoint(clampedPt);
 
     if (tool === 'lasso-free') {
-      setLassoPoints((prev) => [...prev, pt]);
+      setLassoPoints((prev) => [...prev, clampedPt]);
     } else if (tool === 'erase' || tool === 'restore') {
-      strokePointsRef.current.push(pt);
+      strokePointsRef.current.push(clampedPt);
       const base = previewMaskRef.current ?? doc.baseMask;
       const lastTwo = strokePointsRef.current.slice(-2);
       const next = applyBrushStroke(
@@ -913,10 +997,34 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               <ToolHelpPopover
                 title="Automatische KI-Freistellung"
                 techType="Neuronales Netz (KI)"
-                explanation="Ein kompaktes neuronales Netz (U²-Netp · Apache-2.0) erkennt automatisch Personen, Tiere und Gegenstände lokal in einem Web Worker über WebGPU oder WebAssembly."
-                tip="Erst beim ersten Klick wird das Modell (~4,4 MB) einmalig von derselben Domain geladen."
+                explanation="Ein lokales neuronales Netz (IS-Net / RMBG-1.4 mit 1024×1024 px oder das ultraleichte U²-Netp) trennt Motiv und Hintergrund direkt auf deinem Gerät über WebGPU oder WebAssembly."
+                tip="Erst beim Klick auf „Automatisch entfernen“ wird das gewählte Modell einmalig von derselben Domain geladen."
               />
             </div>
+
+            {/* AI Model Switcher */}
+            <div
+              role="group"
+              aria-label="KI-Modell wählen"
+              className="hidden md:grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-[#0b0e13] p-1"
+            >
+              {(['isnet', 'u2netp'] as AiModelId[]).map((mId) => (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => onSelectModelId(mId)}
+                  title={AI_MODELS[mId].description}
+                  className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                    selectedModelId === mId
+                      ? 'bg-slate-800 text-sky-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {mId === 'isnet' ? 'IS-Net (42 MB)' : 'U²-Netp (4 MB)'}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={onRunAiRemoval}
@@ -946,10 +1054,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setTool(item.id);
+                      setTool((curr) => (curr === item.id ? null : item.id));
                       setLassoPoints([]);
                     }}
                     aria-pressed={tool === item.id}
+                    title={
+                      tool === item.id
+                        ? 'Erneut klicken oder Esc zum Abwählen'
+                        : `${item.label} auswählen`
+                    }
                     className="flex flex-1 items-center gap-2 px-2.5 py-1.5 md:py-2 text-left text-xs font-medium whitespace-nowrap"
                   >
                     {item.icon}
@@ -970,6 +1083,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
           {/* Contextual Tool Settings (Desktop sidebar; compact on mobile) */}
           <div className="hidden md:block border-t border-slate-800/80 pt-3 space-y-3 text-xs">
+            {tool === null && (
+              <p className="rounded-lg border border-slate-800 bg-[#0b0e13] p-2.5 text-[11px] leading-relaxed text-slate-400">
+                Kein Werkzeug aktiv. Wähle ein Werkzeug aus oder drücke{' '}
+                <span className="font-mono-tabular text-slate-200">W / L / E / B</span>.
+                Klicks aufs Bild ändern jetzt nichts.
+              </p>
+            )}
+
             {tool === 'wand' && (
               <>
                 <div className="flex items-center justify-between">
@@ -1151,43 +1272,108 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           data-testid="editor-canvas-viewport"
           aria-label="Arbeitsfläche"
           onWheel={(e) => {
+            if (interactionBlocked) return;
             e.preventDefault();
             const delta = e.deltaY < 0 ? 0.1 : -0.1;
             setZoom((z) =>
               Math.max(0.2, Math.min(4, Number((z + delta).toFixed(2))))
             );
           }}
-          onPointerDown={handlePointerDown}
+          onPointerDown={handleViewportPointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          onDoubleClick={() => {
-            if (tool === 'lasso-poly') commitPolygonLasso();
+          onDoubleClick={(e) => {
+            if (interactionBlocked) return;
+            if (e.target === displayCanvasRef.current && tool === 'lasso-poly') {
+              commitPolygonLasso();
+            }
           }}
           className={`relative flex flex-1 items-center justify-center overflow-hidden bg-[#0a0c10] select-none touch-none ${
             spacePressed || tool === 'pan'
               ? 'cursor-grab active:cursor-grabbing'
-              : tool === 'wand' || tool === 'checkerboard'
-              ? 'cursor-crosshair'
-              : 'cursor-crosshair'
+              : 'cursor-default'
           }`}
         >
           {/* Status Toast Banner (e.g. Cancel fallback notice) */}
           {statusBanner && (
             <div
               role="status"
+              data-testid="status-banner"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
               className="absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-slate-700 bg-[#151a23]/95 px-4 py-2 text-xs text-slate-100 shadow-lg max-w-lg"
             >
               <span>{statusBanner.text}</span>
               <button
                 type="button"
-                onClick={onDismissBanner}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismissBanner();
+                }}
                 aria-label="Hinweis schließen"
                 className="rounded p-0.5 text-slate-400 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
+          )}
+
+          {/* Dismissible Hint Popup ("Hinweisschild") for right-hand refinement settings */}
+          {canUndo && !refinementHintDismissed && (
+            <aside
+              role="note"
+              data-testid="refinement-hint-popup"
+              aria-label="Tipp zur Nachbearbeitung"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-3 right-3 z-20 w-72 rounded-xl border border-sky-500/45 bg-[#151c27]/95 p-3 text-xs text-slate-200 shadow-xl backdrop-blur-sm"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold text-sky-300">
+                  <Lightbulb className="h-3.5 w-3.5 shrink-0" />
+                  <span>Noch nicht ganz perfekt?</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRefinementHintDismissed(true)}
+                  aria-label="Hinweisschild schließen"
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="mt-1.5 leading-relaxed text-slate-300">
+                Wenn du mit dem Ergebnis (z. B. vom Zauberstab oder der KI) noch
+                nicht ganz zufrieden bist, kannst du{' '}
+                <span className="font-medium text-slate-100">
+                  rechts unter „Kanten- &amp; Farbkorrektur“
+                </span>{' '}
+                Ränder glätten, einziehen oder Farbsäume entfernen.
+              </p>
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorOpenMobile(true);
+                    setHighlightRefinement(true);
+                    window.setTimeout(() => setHighlightRefinement(false), 1800);
+                    setRefinementHintDismissed(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-sky-600/25 border border-sky-500/40 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-600/40"
+                >
+                  <span>Einstellungen rechts</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRefinementHintDismissed(true)}
+                  className="text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  Verstanden
+                </button>
+              </div>
+            </aside>
           )}
 
           {/* Transformable Canvas Stage */}
@@ -1201,7 +1387,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             <canvas
               ref={displayCanvasRef}
               data-testid="editor-main-canvas"
-              className="block max-w-none"
+              onPointerDown={handleCanvasPointerDown}
+              className={`block max-w-none ${
+                spacePressed || tool === 'pan'
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : tool !== null
+                  ? 'cursor-crosshair'
+                  : 'cursor-default'
+              }`}
             />
             <canvas
               ref={overlayCanvasRef}
@@ -1238,7 +1431,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           aria-label="Kanten, Zuschnitt & Extras"
           className={`${
             inspectorOpenMobile ? 'flex absolute right-0 top-0 bottom-0 z-30' : 'hidden'
-          } lg:flex w-72 shrink-0 flex-col border-l border-slate-800 bg-[#11151c] overflow-y-auto p-4 space-y-5 text-xs`}
+          } lg:flex w-72 shrink-0 flex-col border-l border-slate-800 bg-[#11151c] overflow-y-auto p-4 space-y-5 text-xs transition-colors ${
+            highlightRefinement ? 'ring-2 ring-inset ring-sky-400/80' : ''
+          }`}
         >
           <div className="flex items-center justify-between lg:hidden">
             <span className="font-display text-sm font-semibold text-slate-100">

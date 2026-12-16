@@ -1,36 +1,45 @@
 import React from 'react';
 import { Cpu, ShieldCheck, X, Sparkles } from 'lucide-react';
-import { ModelDownloadProgress } from '../types/editor';
-import { formatMegabytes } from '../utils/modelCache';
+import { AiModelId, ModelDownloadProgress } from '../types/editor';
+import { AI_MODELS, formatMegabytes } from '../utils/modelCache';
 
 interface AiDownloadModalProps {
   open: boolean;
+  modelId: AiModelId;
   progress: ModelDownloadProgress;
   onCancel: () => void;
 }
 
 export const AiDownloadModal: React.FC<AiDownloadModalProps> = ({
   open,
+  modelId,
   progress,
   onCancel,
 }) => {
   if (!open) return null;
 
+  const modelName = AI_MODELS[modelId].shortLabel;
   const phaseText =
     progress.phase === 'downloading'
-      ? 'KI-Modell (U²-Netp · Apache-2.0) wird einmalig heruntergeladen …'
+      ? `KI-Modell (${modelName}) wird einmalig heruntergeladen …`
       : progress.phase === 'initializing'
       ? 'Lokale Laufzeitumgebung (WebGPU / WebAssembly) wird gestartet …'
-      : 'Motiv wird im Web Worker lokal freigestellt …';
+      : `Motiv wird mit ${modelName} lokal freigestellt …`;
 
   return (
     <div
       role="dialog"
       aria-modal="false"
       aria-labelledby="ai-download-title"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
       className="pointer-events-none fixed inset-x-0 top-0 bottom-14 z-30 flex items-center justify-center p-4"
     >
-      <div className="pointer-events-auto w-full max-w-md rounded-xl border border-slate-700 bg-[#141820]/95 p-5 shadow-2xl backdrop-blur-md">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="pointer-events-auto w-full max-w-md rounded-xl border border-slate-700 bg-[#141820]/95 p-5 shadow-2xl backdrop-blur-md"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">

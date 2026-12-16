@@ -1,7 +1,7 @@
 import type * as OrtType from 'onnxruntime-web';
+import { AiModelId } from '../types/editor';
 import {
-  MODEL_APPROX_BYTES,
-  MODEL_CACHE_KEY,
+  AI_MODELS,
   MODEL_DB_NAME,
   MODEL_STORE_NAME,
 } from '../utils/modelCache';
@@ -9,6 +9,7 @@ import {
 interface RunInferenceMessage {
   type: 'run';
   jobId: string;
+  modelId: AiModelId;
   rgba: ArrayBuffer;
   width: number;
   height: number;
@@ -24,7 +25,7 @@ interface CancelMessage {
 type WorkerInMessage = RunInferenceMessage | CancelMessage;
 
 let activeAbortController: AbortController | null = null;
-let cachedSession: OrtType.InferenceSession | null = null;
+const cachedSessions = new Map<AiModelId, OrtType.InferenceSession>();
 let cachedOrt: typeof OrtType | null = null;
 let activeBackend: 'webgpu' | 'wasm-single' = 'wasm-single';
 
@@ -42,13 +43,13 @@ function openWorkerDb(): Promise<IDBDatabase> {
   });
 }
 
-async function readModelFromIdb(): Promise<ArrayBuffer | null> {
+async function readModelFromIdb(cacheKey: string): Promise<ArrayBuffer | null> {
   try {
     const db = await openWorkerDb();
     return await new Promise((resolve) => {
       const tx = db.transaction(MODEL_STORE_NAME, 'readonly');
       const store = tx.objectStore(MODEL_STORE_NAME);
-      const req = store.get(MODEL_CACHE_KEY);
+      const req = store.get(cacheKey);
       req.onsuccess = () => {
         const rec = req.result as { bytes?: ArrayBuffer } | undefined;
         resolve(rec?.bytes && rec.bytes.byteLength > 0 ? rec.bytes : null);
@@ -60,7 +61,7 @@ async function readModelFromIdb(): Promise<ArrayBuffer | null> {
   }
 }
 
-async function writeModelToIdb(bytes: ArrayBuffer): Promise<void> {
+async function writeModelToIdb(cacheKey: string, bytes: ArrayBuffer): Promise<void> {
   try {
     const db = await openWorkerDb();
     await new Promise<void>((resolve, reject) => {
@@ -72,18 +73,19 @@ async function writeModelToIdb(bytes: ArrayBuffer): Promise<void> {
           size: bytes.byteLength,
           cachedAt: Date.now(),
         },
-        MODEL_CACHE_KEY
+        cacheKey
       );
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
   } catch {
-    // Ignore storage quota failures
+    // Ignore storage quota errors
   }
 }
 
 async function fetchModelWithProgress(
   modelUrl: string,
+  approxBytes: number,
   jobId: string,
   signal: AbortSignal
 ): Promise<ArrayBuffer> {
@@ -92,8 +94,8 @@ async function fetchModelWithProgress(
     throw new Error(`Modell konnte nicht geladen werden (HTTP ${response.status}).`);
   }
 
-  const headerLength = Number(response.headers.get('content-length')) || MODEL_APPROX_BYTES;
-  const totalBytes = headerLength > 0 ? headerLength : MODEL_APPROX_BYTES;
+  const headerLength = Number(response.headers.get('content-length')) || approxBytes;
+  const totalBytes = headerLength > 0 ? headerLength : approxBytes;
 
   if (!response.body) {
     const buf = await response.arrayBuffer();
@@ -158,37 +160,13 @@ async function fetchModelWithProgress(
   return merged.buffer;
 }
 
-async function ensureSession(
-  modelUrl: string,
-  ortBaseUrl: string,
-  jobId: string,
-  signal: AbortSignal
-): Promise<{ session: OrtType.InferenceSession; ort: typeof OrtType }> {
-  if (cachedSession && cachedOrt) {
-    return { session: cachedSession, ort: cachedOrt };
+async function ensureOrt(ortBaseUrl: string): Promise<{
+  ort: typeof OrtType;
+  backend: 'webgpu' | 'wasm-single';
+}> {
+  if (cachedOrt) {
+    return { ort: cachedOrt, backend: activeBackend };
   }
-
-  let modelBytes = await readModelFromIdb();
-  if (!modelBytes) {
-    modelBytes = await fetchModelWithProgress(modelUrl, jobId, signal);
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    await writeModelToIdb(modelBytes);
-    self.postMessage({
-      type: 'cached',
-      size: modelBytes.byteLength,
-    });
-  }
-
-  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-
-  self.postMessage({
-    type: 'progress',
-    jobId,
-    loadedBytes: modelBytes.byteLength,
-    totalBytes: modelBytes.byteLength,
-    percent: 100,
-    phase: 'initializing',
-  });
 
   let hasWebGpu = false;
   try {
@@ -209,14 +187,11 @@ async function ensureSession(
       webgpuOrt.env.wasm.wasmPaths = ortBaseUrl;
       webgpuOrt.env.wasm.numThreads = 1;
       webgpuOrt.env.wasm.proxy = false;
-      cachedSession = await webgpuOrt.InferenceSession.create(modelBytes, {
-        executionProviders: ['webgpu'],
-      });
       cachedOrt = webgpuOrt;
       activeBackend = 'webgpu';
-      return { session: cachedSession, ort: cachedOrt };
+      return { ort: webgpuOrt, backend: 'webgpu' };
     } catch {
-      // Fall back cleanly to lightweight WASM build
+      // Fall back cleanly to WASM
     }
   }
 
@@ -225,52 +200,156 @@ async function ensureSession(
   wasmOrt.env.wasm.numThreads = 1;
   wasmOrt.env.wasm.simd = true;
   wasmOrt.env.wasm.proxy = false;
-
-  cachedSession = await wasmOrt.InferenceSession.create(modelBytes, {
-    executionProviders: ['wasm'],
-    graphOptimizationLevel: 'all',
-  });
   cachedOrt = wasmOrt;
   activeBackend = 'wasm-single';
-  return { session: cachedSession, ort: cachedOrt };
+  return { ort: wasmOrt, backend: 'wasm-single' };
 }
 
-function preprocessToU2NetTensor(
+async function ensureSession(
+  modelId: AiModelId,
+  modelUrl: string,
+  ortBaseUrl: string,
+  jobId: string,
+  signal: AbortSignal
+): Promise<{ session: OrtType.InferenceSession; ort: typeof OrtType }> {
+  const existing = cachedSessions.get(modelId);
+  if (existing && cachedOrt) {
+    return { session: existing, ort: cachedOrt };
+  }
+
+  const cfg = AI_MODELS[modelId];
+  let modelBytes = await readModelFromIdb(cfg.cacheKey);
+  if (!modelBytes) {
+    modelBytes = await fetchModelWithProgress(
+      modelUrl,
+      cfg.approxBytes,
+      jobId,
+      signal
+    );
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    await writeModelToIdb(cfg.cacheKey, modelBytes);
+    self.postMessage({
+      type: 'cached',
+      modelId,
+      size: modelBytes.byteLength,
+    });
+  }
+
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  self.postMessage({
+    type: 'progress',
+    jobId,
+    loadedBytes: modelBytes.byteLength,
+    totalBytes: modelBytes.byteLength,
+    percent: 100,
+    phase: 'initializing',
+  });
+
+  const { ort, backend } = await ensureOrt(ortBaseUrl);
+  let session: OrtType.InferenceSession;
+  try {
+    session = await ort.InferenceSession.create(modelBytes, {
+      executionProviders: [backend === 'webgpu' ? 'webgpu' : 'wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  } catch {
+    // Fallback to WASM if WebGPU fails on a specific quantized op
+    const wasmOrt = (await import('onnxruntime-web/wasm')) as unknown as typeof OrtType;
+    wasmOrt.env.wasm.wasmPaths = ortBaseUrl;
+    wasmOrt.env.wasm.numThreads = 1;
+    wasmOrt.env.wasm.simd = true;
+    wasmOrt.env.wasm.proxy = false;
+    cachedOrt = wasmOrt;
+    activeBackend = 'wasm-single';
+    session = await wasmOrt.InferenceSession.create(modelBytes, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  }
+
+  cachedSessions.set(modelId, session);
+  return { session, ort: cachedOrt! };
+}
+
+/**
+ * True bilinear downsampling + model-specific normalization for clean edges and accurate saliency.
+ */
+function preprocessToTensor(
   ort: typeof OrtType,
   rgba: Uint8ClampedArray,
   srcW: number,
-  srcH: number
+  srcH: number,
+  modelId: AiModelId
 ): OrtType.Tensor {
-  const size = 320;
+  const cfg = AI_MODELS[modelId];
+  const size = cfg.inputSize;
   const chw = new Float32Array(1 * 3 * size * size);
-  const mean = [0.485, 0.456, 0.406];
-  const std = [0.229, 0.224, 0.225];
+  const [meanR, meanG, meanB] = cfg.mean;
+  const [stdR, stdG, stdB] = cfg.std;
   const plane = size * size;
 
   for (let y = 0; y < size; y++) {
-    const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / size));
+    const sy = ((y + 0.5) * srcH) / size - 0.5;
+    const y0 = Math.max(0, Math.min(srcH - 1, Math.floor(sy)));
+    const y1 = Math.max(0, Math.min(srcH - 1, y0 + 1));
+    const fy = Math.max(0, Math.min(1, sy - y0));
+
     for (let x = 0; x < size; x++) {
-      const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / size));
-      const p = (sy * srcW + sx) * 4;
+      const sx = ((x + 0.5) * srcW) / size - 0.5;
+      const x0 = Math.max(0, Math.min(srcW - 1, Math.floor(sx)));
+      const x1 = Math.max(0, Math.min(srcW - 1, x0 + 1));
+      const fx = Math.max(0, Math.min(1, sx - x0));
+
+      const p00 = (y0 * srcW + x0) * 4;
+      const p10 = (y0 * srcW + x1) * 4;
+      const p01 = (y1 * srcW + x0) * 4;
+      const p11 = (y1 * srcW + x1) * 4;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      const r =
+        (rgba[p00] * w00 + rgba[p10] * w10 + rgba[p01] * w01 + rgba[p11] * w11) /
+        255;
+      const g =
+        (rgba[p00 + 1] * w00 +
+          rgba[p10 + 1] * w10 +
+          rgba[p01 + 1] * w01 +
+          rgba[p11 + 1] * w11) /
+        255;
+      const b =
+        (rgba[p00 + 2] * w00 +
+          rgba[p10 + 2] * w10 +
+          rgba[p01 + 2] * w01 +
+          rgba[p11 + 2] * w11) /
+        255;
+
       const outIdx = y * size + x;
-      chw[outIdx] = (rgba[p] / 255 - mean[0]) / std[0];
-      chw[plane + outIdx] = (rgba[p + 1] / 255 - mean[1]) / std[1];
-      chw[plane * 2 + outIdx] = (rgba[p + 2] / 255 - mean[2]) / std[2];
+      chw[outIdx] = (r - meanR) / stdR;
+      chw[plane + outIdx] = (g - meanG) / stdG;
+      chw[plane * 2 + outIdx] = (b - meanB) / stdB;
     }
   }
 
   return new ort.Tensor('float32', chw, [1, 3, size, size]);
 }
 
-function postprocessU2NetOutput(
+/**
+ * Postprocesses model probability map [0..1] into a crisp yet anti-aliased alpha mask:
+ * avoids turning uncertain foreground areas semi-transparent while removing background haze.
+ */
+function postprocessOutput(
   outputData: Float32Array,
+  modelSize: number,
   outW: number,
   outH: number
 ): Uint8Array {
-  const size = 320;
+  const total = modelSize * modelSize;
   let minVal = Infinity;
   let maxVal = -Infinity;
-  const total = size * size;
 
   for (let i = 0; i < total; i++) {
     const v = outputData[i];
@@ -278,30 +357,46 @@ function postprocessU2NetOutput(
     if (v > maxVal) maxVal = v;
   }
 
-  const range = maxVal - minVal || 1;
+  const range = maxVal - minVal;
   const norm = new Uint8Array(total);
+
+  // Only normalize if dynamic range is meaningful; preserve solid foreground confidence
+  const useMinMax = range > 0.15 && maxVal <= 1.05 && minVal >= -0.05;
   for (let i = 0; i < total; i++) {
-    const val = (outputData[i] - minVal) / range;
-    norm[i] = Math.round(Math.max(0, Math.min(1, val)) * 255);
+    let p = useMinMax ? (outputData[i] - minVal) / range : outputData[i];
+    p = Math.max(0, Math.min(1, p));
+    // Soft foreground-preserving contrast ramp:
+    // < 0.08 -> 0 (clean background), > 0.78 -> 255 (solid foreground, no holes!)
+    let alpha: number;
+    if (p <= 0.08) {
+      alpha = 0;
+    } else if (p >= 0.78) {
+      alpha = 1;
+    } else {
+      const t = (p - 0.08) / (0.78 - 0.08);
+      alpha = t * t * (3 - 2 * t);
+    }
+    norm[i] = Math.round(alpha * 255);
   }
 
+  // Bilinear resize from modelSize x modelSize to outW x outH
   const mask = new Uint8Array(outW * outH);
   for (let y = 0; y < outH; y++) {
-    const sy = ((y + 0.5) * size) / outH - 0.5;
-    const y0 = Math.max(0, Math.min(size - 1, Math.floor(sy)));
-    const y1 = Math.max(0, Math.min(size - 1, y0 + 1));
+    const sy = ((y + 0.5) * modelSize) / outH - 0.5;
+    const y0 = Math.max(0, Math.min(modelSize - 1, Math.floor(sy)));
+    const y1 = Math.max(0, Math.min(modelSize - 1, y0 + 1));
     const fy = Math.max(0, Math.min(1, sy - y0));
 
     for (let x = 0; x < outW; x++) {
-      const sx = ((x + 0.5) * size) / outW - 0.5;
-      const x0 = Math.max(0, Math.min(size - 1, Math.floor(sx)));
-      const x1 = Math.max(0, Math.min(size - 1, x0 + 1));
+      const sx = ((x + 0.5) * modelSize) / outW - 0.5;
+      const x0 = Math.max(0, Math.min(modelSize - 1, Math.floor(sx)));
+      const x1 = Math.max(0, Math.min(modelSize - 1, x0 + 1));
       const fx = Math.max(0, Math.min(1, sx - x0));
 
-      const v00 = norm[y0 * size + x0];
-      const v10 = norm[y0 * size + x1];
-      const v01 = norm[y1 * size + x0];
-      const v11 = norm[y1 * size + x1];
+      const v00 = norm[y0 * modelSize + x0];
+      const v10 = norm[y0 * modelSize + x1];
+      const v01 = norm[y1 * modelSize + x0];
+      const v11 = norm[y1 * modelSize + x1];
 
       const top = v00 * (1 - fx) + v10 * fx;
       const bot = v01 * (1 - fx) + v11 * fx;
@@ -329,9 +424,12 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
     }
     const controller = new AbortController();
     activeAbortController = controller;
+    const modelId: AiModelId = msg.modelId || 'isnet';
+    const cfg = AI_MODELS[modelId];
 
     try {
       const { session, ort } = await ensureSession(
+        modelId,
         msg.modelUrl,
         msg.ortBaseUrl,
         msg.jobId,
@@ -345,16 +443,22 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
       self.postMessage({
         type: 'progress',
         jobId: msg.jobId,
-        loadedBytes: MODEL_APPROX_BYTES,
-        totalBytes: MODEL_APPROX_BYTES,
+        loadedBytes: cfg.approxBytes,
+        totalBytes: cfg.approxBytes,
         percent: 100,
         phase: 'inferring',
         backend: activeBackend,
       });
 
       const rgba = new Uint8ClampedArray(msg.rgba);
-      const inputTensor = preprocessToU2NetTensor(ort, rgba, msg.width, msg.height);
-      const inputName = session.inputNames[0] || 'input.1';
+      const inputTensor = preprocessToTensor(
+        ort,
+        rgba,
+        msg.width,
+        msg.height,
+        modelId
+      );
+      const inputName = session.inputNames[0] || 'input';
       const feeds: Record<string, OrtType.Tensor> = { [inputName]: inputTensor };
       const results = await session.run(feeds);
 
@@ -364,8 +468,9 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
 
       const outputName = session.outputNames[0];
       const outputTensor = results[outputName];
-      const mask = postprocessU2NetOutput(
+      const mask = postprocessOutput(
         outputTensor.data as Float32Array,
+        cfg.inputSize,
         msg.width,
         msg.height
       );
@@ -375,6 +480,7 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
         {
           type: 'result',
           jobId: msg.jobId,
+          modelId,
           mask: maskBuffer,
           backend: activeBackend,
         },

@@ -1,3 +1,5 @@
+export type AiModelId = 'isnet' | 'u2netp';
+
 export type ToolMode =
   | 'ai'
   | 'wand'

@@ -48,7 +48,7 @@ const PRIVACY_SECTIONS: PrivacySection[] = [
     id: 'hosting-logfiles',
     legalTitle: '3. Statisches Hosting über GitHub Pages (Art. 6 Abs. 1 lit. f DSGVO)',
     legalText:
-      'Die Auslieferung der statischen Web-Dateien (HTML, JavaScript, CSS) sowie auf aktiven Abruf der leeren KI-Gewichtsdatei (u2netp.onnx) erfolgt über GitHub Pages (GitHub Inc., USA). Dabei fallen aus technischen Gründen kurzzeitig Server-Logdaten (IP-Adresse, Zeitstempel, Browser-Kennung) beim Abruf der Programmdateien an – niemals jedoch Bildinhalte.',
+      'Die Auslieferung der statischen Web-Dateien (HTML, JavaScript, CSS) sowie auf aktiven Abruf der leeren KI-Gewichtsdatei (isnet-rmbg.onnx bzw. u2netp.onnx) erfolgt über GitHub Pages (GitHub Inc., USA). Dabei fallen aus technischen Gründen kurzzeitig Server-Logdaten (IP-Adresse, Zeitstempel, Browser-Kennung) beim Abruf der Programmdateien an – niemals jedoch Bildinhalte.',
     plainTitle: 'Ehrlich erklärt: Was passiert beim Öffnen der Webseite?',
     schoolExample:
       'Damit dein Browser die App überhaupt anzeigen kann, muss er sie einmal vom GitHub-Server abholen – genau wie beim Aufruf eines Schul-Wikis. Dein Bild wird dabei aber nicht mitgeschickt: Der Server sieht nur, dass jemand das Programm geöffnet hat.',
@@ -62,7 +62,7 @@ const PRIVACY_SECTIONS: PrivacySection[] = [
       'Diese Anwendung setzt keinerlei Werbe-, Analyse- oder Tracking-Cookies ein. Lediglich auf ausdrücklichen Klick auf „Automatisch entfernen“ wird das Open-Source-KI-Modell lokal über IndexedDB im Browser zwischengespeichert, um wiederholte Downloads im Schulnetz zu vermeiden. Dieser Speicher ist rein funktional (§ 25 Abs. 2 Nr. 2 TDDDG) und jederzeit löschbar.',
     plainTitle: 'Kein Cookie-Banner nötig & sparsam fürs Schul-WLAN',
     schoolExample:
-      'Erst wenn du die KI-Freistellung wirklich nutzt, lädt das Modell (~4,4 MB) einmalig auf dein Gerät. Beim nächsten Unterrichtsprojekt ist es schon da und belastet das Schul-WLAN nicht erneut. Per Klick kannst du den Speicher jederzeit wieder leeren.',
+      'Erst wenn du die KI-Freistellung wirklich nutzt, lädt das gewählte Modell (4,4 MB bei U²-Netp oder 42,3 MB bei IS-Net) einmalig auf dein Gerät. Beim nächsten Unterrichtsprojekt ist es schon da und belastet das Schul-WLAN nicht erneut. Per Klick kannst du den Speicher jederzeit wieder leeren.',
     othersDo:
       'Kommerzielle Portale begrüßen dich oft mit unübersichtlichen Cookie-Bannern („Alle akzeptieren“), weil Dutzende Werbe-Tracker im Hintergrund mitlesen.',
   },
@@ -70,7 +70,7 @@ const PRIVACY_SECTIONS: PrivacySection[] = [
     id: 'opensource',
     legalTitle: '5. Öffentlicher Quellcode & Nachprüfbarkeit (GitHub-Repository)',
     legalText:
-      'Der vollständige Quellcode dieser Anwendung ist öffentlich unter github.com/TBaerenz/backgroundremover einsehbar (Open Source). Alle verwendeten Open-Source-Komponenten (u. a. U²-Netp unter Apache-2.0-Lizenz) sind transparent dokumentiert und können unabhängig auf Netzwerkanfragen geprüft werden.',
+      'Der vollständige Quellcode dieser Anwendung ist öffentlich unter github.com/TBaerenz/backgroundremover einsehbar (Open Source). Alle verwendeten Open-Source-Komponenten (u. a. IS-Net / RMBG-1.4 sowie U²-Netp unter Apache-2.0-Lizenz) sind transparent dokumentiert und können unabhängig auf Netzwerkanfragen geprüft werden.',
     plainTitle: 'Open Source statt „Blackbox“ – jeder darf reinschauen',
     schoolExample:
       'Lehrkräfte, Informatik-Kurse und du selbst können im öffentlichen GitHub-Code nachlesen, dass kein versteckter Upload existiert. Oder drücke F12 im Browser und schau im Tab „Netzwerk“ zu: Während du freistellst, gehen genau 0 Bytes an irgendeinen Server.',
