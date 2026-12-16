@@ -15,6 +15,13 @@ export interface RunSegmentationOptions {
   onBackendDetected: (backend: InferenceBackend) => void;
 }
 
+function getAppRootUrl(): string {
+  if (import.meta.env.PROD) {
+    return new URL('../', import.meta.url).href;
+  }
+  return new URL('/', window.location.href).href;
+}
+
 class AiSegmentationClient {
   private worker: Worker | null = null;
   private activeJobId: string | null = null;
@@ -40,8 +47,13 @@ class AiSegmentationClient {
     const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     this.activeJobId = jobId;
 
-    const modelUrl = new URL(AI_MODELS[modelId].path, window.location.href).href;
-    const ortBaseUrl = new URL('./ort/', window.location.href).href;
+    const appRoot = getAppRootUrl();
+    const modelCfg = AI_MODELS[modelId];
+    const modelUrls = (
+      modelCfg.parts && modelCfg.parts.length > 0 ? modelCfg.parts : [modelCfg.path]
+    ).map((p) => new URL(p.replace(/^\.\//, ''), appRoot).href);
+    const modelUrl = modelUrls[0];
+    const ortBaseUrl = new URL('ort/', appRoot).href;
     const rgbaCopy = new Uint8ClampedArray(options.rgba);
 
     return new Promise((resolve, reject) => {
@@ -113,6 +125,7 @@ class AiSegmentationClient {
           width: options.width,
           height: options.height,
           modelUrl,
+          modelUrls,
           ortBaseUrl,
         },
         [rgbaCopy.buffer]

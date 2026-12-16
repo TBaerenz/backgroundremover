@@ -14,6 +14,7 @@ interface RunInferenceMessage {
   width: number;
   height: number;
   modelUrl: string;
+  modelUrls?: string[];
   ortBaseUrl: string;
 }
 
@@ -84,56 +85,69 @@ async function writeModelToIdb(cacheKey: string, bytes: ArrayBuffer): Promise<vo
 }
 
 async function fetchModelWithProgress(
-  modelUrl: string,
+  modelUrls: string[],
   approxBytes: number,
   jobId: string,
   signal: AbortSignal
 ): Promise<ArrayBuffer> {
-  const response = await fetch(modelUrl, { signal, cache: 'no-store' });
-  if (!response.ok) {
-    throw new Error(`Modell konnte nicht geladen werden (HTTP ${response.status}).`);
-  }
-
-  const headerLength = Number(response.headers.get('content-length')) || approxBytes;
-  const totalBytes = headerLength > 0 ? headerLength : approxBytes;
-
-  if (!response.body) {
-    const buf = await response.arrayBuffer();
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    self.postMessage({
-      type: 'progress',
-      jobId,
-      loadedBytes: buf.byteLength,
-      totalBytes: buf.byteLength,
-      percent: 100,
-      phase: 'downloading',
-    });
-    return buf;
-  }
-
-  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let loadedBytes = 0;
+  const totalBytes = approxBytes > 0 ? approxBytes : 1;
 
-  while (true) {
+  for (const partUrl of modelUrls) {
     if (signal.aborted) {
-      await reader.cancel();
       throw new DOMException('Aborted', 'AbortError');
     }
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      loadedBytes += value.byteLength;
-      const percent = Math.min(99, Math.round((loadedBytes / totalBytes) * 100));
+
+    const response = await fetch(partUrl, { signal, cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error(`Modell konnte nicht geladen werden (HTTP ${response.status} für ${partUrl}).`);
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('text/html')) {
+      throw new Error('Modelldatei fehlt auf dem Server (HTML-Antwort statt ONNX).');
+    }
+
+    if (!response.body) {
+      const buf = await response.arrayBuffer();
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const arr = new Uint8Array(buf);
+      chunks.push(arr);
+      loadedBytes += arr.byteLength;
       self.postMessage({
         type: 'progress',
         jobId,
         loadedBytes,
-        totalBytes,
-        percent,
+        totalBytes: Math.max(totalBytes, loadedBytes),
+        percent: Math.min(99, Math.round((loadedBytes / Math.max(totalBytes, loadedBytes)) * 100)),
         phase: 'downloading',
       });
+      continue;
+    }
+
+    const reader = response.body.getReader();
+    while (true) {
+      if (signal.aborted) {
+        await reader.cancel();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loadedBytes += value.byteLength;
+        const effectiveTotal = Math.max(totalBytes, loadedBytes);
+        const percent = Math.min(99, Math.round((loadedBytes / effectiveTotal) * 100));
+        self.postMessage({
+          type: 'progress',
+          jobId,
+          loadedBytes,
+          totalBytes: effectiveTotal,
+          percent,
+          phase: 'downloading',
+        });
+      }
     }
   }
 
@@ -207,7 +221,7 @@ async function ensureOrt(ortBaseUrl: string): Promise<{
 
 async function ensureSession(
   modelId: AiModelId,
-  modelUrl: string,
+  modelUrls: string[],
   ortBaseUrl: string,
   jobId: string,
   signal: AbortSignal
@@ -221,7 +235,7 @@ async function ensureSession(
   let modelBytes = await readModelFromIdb(cfg.cacheKey);
   if (!modelBytes) {
     modelBytes = await fetchModelWithProgress(
-      modelUrl,
+      modelUrls,
       cfg.approxBytes,
       jobId,
       signal
@@ -428,9 +442,11 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
     const cfg = AI_MODELS[modelId];
 
     try {
+      const modelUrls =
+        msg.modelUrls && msg.modelUrls.length > 0 ? msg.modelUrls : [msg.modelUrl];
       const { session, ort } = await ensureSession(
         modelId,
-        msg.modelUrl,
+        modelUrls,
         msg.ortBaseUrl,
         msg.jobId,
         controller.signal

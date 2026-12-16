@@ -398,6 +398,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           setLoupeActive(false);
           setTool(null);
         }
+      } else if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown'
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 96 : 36;
+        const maxPanX = Math.max(400, doc.workWidth * zoom);
+        const maxPanY = Math.max(400, doc.workHeight * zoom);
+        setPan((prev) => {
+          const dx =
+            e.key === 'ArrowLeft' ? step : e.key === 'ArrowRight' ? -step : 0;
+          const dy =
+            e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
+          return {
+            x: Math.max(-maxPanX, Math.min(maxPanX, prev.x + dx)),
+            y: Math.max(-maxPanY, Math.min(maxPanY, prev.y + dy)),
+          };
+        });
       }
     };
 
@@ -424,6 +444,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     doc.workHeight,
     lassoMode,
     onUpdateMask,
+    zoom,
   ]);
 
   const clientToImagePoint = (
@@ -800,7 +821,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#11151c] px-4 py-2.5">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-display text-sm font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0">
-            Schul-Hub Freisteller
+            Hintergrundentferner
           </span>
           <span aria-hidden="true" className="text-slate-700 hidden sm:inline">
             ·
@@ -1779,7 +1800,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             </div>
             <div className="flex justify-between">
               <span>Ansicht verschieben</span>
-              <span className="font-mono-tabular text-slate-300">Leertaste + Ziehen</span>
+              <span className="font-mono-tabular text-slate-300">Pfeiltasten / Leertaste</span>
             </div>
           </section>
         </aside>

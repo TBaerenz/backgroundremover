@@ -9,6 +9,7 @@ export interface AiModelConfig {
   shortLabel: string;
   description: string;
   path: string;
+  parts?: string[];
   cacheKey: string;
   approxBytes: number;
   inputSize: number;
@@ -22,7 +23,12 @@ export const AI_MODELS: Record<AiModelId, AiModelConfig> = {
     label: 'IS-Net / RMBG-1.4 (Empfohlen · 42,3 MB)',
     shortLabel: 'IS-Net (42,3 MB)',
     description: 'Hohe Präzision (1024×1024) für Personen, Haare, Tiere und komplexe Hintergründe.',
-    path: './models/isnet-rmbg.onnx',
+    path: './models/isnet-rmbg-part0.onnx',
+    parts: [
+      './models/isnet-rmbg-part0.onnx',
+      './models/isnet-rmbg-part1.onnx',
+      './models/isnet-rmbg-part2.onnx',
+    ],
     cacheKey: 'isnet-rmbg-v1',
     approxBytes: 44_403_226,
     inputSize: 1024,

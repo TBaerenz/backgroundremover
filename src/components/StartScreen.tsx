@@ -37,7 +37,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <span>100 % lokal auf deinem Gerät · Keine Server-Uploads</span>
           </div>
           <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-50 text-balance">
-            Schul-Hub Freisteller
+            Hintergrundentferner
           </h1>
           <p className="mt-2 max-w-lg text-sm leading-relaxed text-slate-400">
             Entferne Bildhintergründe direkt im Arbeitsspeicher deines Browsers — per
