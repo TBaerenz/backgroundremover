@@ -106,7 +106,9 @@ async function fetchModelWithProgress(
 
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('text/html')) {
-      throw new Error('Modelldatei fehlt auf dem Server (HTML-Antwort statt ONNX).');
+      throw new Error(
+        `Modelldatei fehlt auf dem Server (HTML-Antwort statt ONNX für ${partUrl}). Bitte Seite neu laden (Strg+F5) oder Deployment aktualisieren.`
+      );
     }
 
     if (!response.body) {
