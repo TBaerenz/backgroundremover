@@ -1,0 +1,137 @@
+import { InferenceBackend, ModelDownloadProgress } from '../types/editor';
+import { MODEL_PATH } from './modelCache';
+
+export interface RunSegmentationOptions {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  onProgress: (progress: ModelDownloadProgress) => void;
+  onModelCached: (sizeBytes: number) => void;
+  onBackendDetected: (backend: InferenceBackend) => void;
+}
+
+class AiSegmentationClient {
+  private worker: Worker | null = null;
+  private activeJobId: string | null = null;
+  private activeReject: ((err: Error) => void) | null = null;
+
+  private ensureWorker(): Worker {
+    if (!this.worker) {
+      this.worker = new Worker(
+        new URL('../workers/aiWorker.ts', import.meta.url),
+        { type: 'module' }
+      );
+    }
+    return this.worker;
+  }
+
+  public runSegmentation(options: RunSegmentationOptions): Promise<{
+    mask: Uint8Array;
+    backend: InferenceBackend;
+  }> {
+    const worker = this.ensureWorker();
+    const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    this.activeJobId = jobId;
+
+    const modelUrl = new URL(MODEL_PATH, window.location.href).href;
+    const ortBaseUrl = new URL('./ort/', window.location.href).href;
+    const rgbaCopy = new Uint8ClampedArray(options.rgba);
+
+    return new Promise((resolve, reject) => {
+      this.activeReject = reject;
+
+      const handleMessage = (event: MessageEvent) => {
+        const data = event.data;
+        if (!data) return;
+
+        if (data.type === 'cached') {
+          options.onModelCached(data.size);
+          return;
+        }
+
+        if (data.jobId !== jobId) return;
+
+        if (data.type === 'progress') {
+          if (data.backend) {
+            options.onBackendDetected(data.backend);
+          }
+          options.onProgress({
+            loadedBytes: data.loadedBytes,
+            totalBytes: data.totalBytes,
+            percent: data.percent,
+            phase: data.phase,
+          });
+        } else if (data.type === 'result') {
+          cleanup();
+          options.onBackendDetected(data.backend || 'wasm-single');
+          resolve({
+            mask: new Uint8Array(data.mask as ArrayBuffer),
+            backend: data.backend || 'wasm-single',
+          });
+        } else if (data.type === 'aborted') {
+          cleanup();
+          const abortErr = new Error('ABORTED');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        } else if (data.type === 'error') {
+          cleanup();
+          reject(new Error(data.message || 'KI-Berechnung fehlgeschlagen.'));
+        }
+      };
+
+      const handleError = (err: ErrorEvent) => {
+        cleanup();
+        reject(new Error(err.message || 'Web Worker konnte nicht gestartet werden.'));
+      };
+
+      const cleanup = () => {
+        worker.removeEventListener('message', handleMessage);
+        worker.removeEventListener('error', handleError);
+        if (this.activeJobId === jobId) {
+          this.activeJobId = null;
+          this.activeReject = null;
+        }
+      };
+
+      worker.addEventListener('message', handleMessage);
+      worker.addEventListener('error', handleError);
+
+      worker.postMessage(
+        {
+          type: 'run',
+          jobId,
+          rgba: rgbaCopy.buffer,
+          width: options.width,
+          height: options.height,
+          modelUrl,
+          ortBaseUrl,
+        },
+        [rgbaCopy.buffer]
+      );
+    });
+  }
+
+  public cancelActive(): void {
+    if (this.worker && this.activeJobId) {
+      this.worker.postMessage({ type: 'cancel', jobId: this.activeJobId });
+    }
+    if (this.activeReject) {
+      const err = new Error('ABORTED');
+      err.name = 'AbortError';
+      this.activeReject(err);
+      this.activeReject = null;
+      this.activeJobId = null;
+    }
+  }
+
+  public resetSession(): void {
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    this.activeJobId = null;
+    this.activeReject = null;
+  }
+}
+
+export const aiSegmentationClient = new AiSegmentationClient();

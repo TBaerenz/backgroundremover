@@ -1,0 +1,219 @@
+﻿Gesamtplanung: Client-Side Background Remover für den Schul-Hub
+
+
+1. Leitidee, Kontext & Datenschutz-Versprechen
+
+
+Die WebApp ist als öffentliches, nicht-kommerzielles Werkzeug für einen
+Schul-Hub konzipiert. Ihr zentrales Versprechen lautet 100 %
+Client-Side-Verarbeitung: Sämtliche Bilddaten werden ausschließlich lokal im
+Arbeitsspeicher des Endgeräts (HTML5 Canvas, WebGL/WebGPU, WebAssembly)
+bearbeitet. Es werden zu keinem Zeitpunkt Bilder an einen Server hochgeladen,
+zwischengespeichert oder ausgewertet.
+
+
+Gleichzeitig verfolgt das Tool einen didaktischen Auftrag: Schülerinnen und
+Schüler (SuS) sollen nicht nur bequem Bilder freistellen können, sondern durch
+proaktive, verständliche Hinweise direkt in der Oberfläche nachvollziehen
+lernen, wie moderne Browser-Technologien funktionieren und worin der Unterschied
+zu kommerziellen Cloud-Diensten liegt.
+
+
+2. Hosting, Architektur & KI-Modell-Strategie (GitHub Pages)
+
+
+Für den öffentlichen, nicht-kommerziellen Betrieb wird die Anwendung vollständig
+statisch über GitHub Pages gehostet. Gegenüber einer separaten Speicherung der
+KI-Modelle auf einem Supabase-Free-Server vermeidet GitHub Pages das
+dortige 5-GB-Bandbreitenlimit, die 50-MB-Upload-Grenze und die
+automatische 7-Tage-Inaktivitätspause (Schulferien-Problem). Zudem liegen
+Website und KI-Modell auf derselben Domain, sodass keine Drittanbieter-CDNs (die
+in Schulnetzen häufig von Filtern blockiert werden) und keine komplexe
+CORS-Konfiguration nötig sind.
+
+
+Bei der Umsetzung auf GitHub Pages sind vier technische Leitplanken eingeplant:
+
+
+1.  Modellwahl & Dateigröße: Da GitHub Dateien über 100 MB ablehnt, ab 50 MB
+    warnt und Git LFS auf GitHub Pages nicht funktioniert, kommt ein kompaktes,
+    sauber lizenziertes Open-Source-Modell (vorzugsweise unter Apache-2.0 wie
+    IS-Net in 8-Bit-Quantisierung mit ca. 43 MB, ergänzt um ein optionales
+    Ultraleicht-Modell wie U²-Netp mit ca. 4,6 MB) direkt ins Repository. Die
+    benötigte WebAssembly-Laufzeitumgebung liegt bei weiteren ca. 10–15 MB.
+2.  Eigenes Browser-Caching statt 10-Minuten-Limit: Da GitHub Pages alle Dateien
+    standardmäßig nur für 10 Minuten im HTTP-Cache hält, speichert die WebApp
+    das heruntergeladene KI-Modell beim ersten Abruf explizit lokal über die
+    Cache API bzw. IndexedDB des Browsers. Dadurch wird das Schul-WLAN
+    entlastet: Auf demselben Gerät wird das Modell nur ein einziges Mal geladen
+    und steht fortan auch offline (optional als PWA) zur Verfügung.
+3.  Ausführung ohne spezielle Server-Header: Weil GitHub Pages keine eigenen
+    COOP/COEP-Header für CPU-Multi-Threading (SharedArrayBuffer) setzen kann,
+    nutzt die KI vorrangig WebGPU (schnelle Berechnung auf der Grafikkarte ohne
+    spezielle Header) mit einem stabilen Single-Thread-WASM-Fallback (oder
+    optional einem lokalen Service-Worker-Workaround).
+4.  Web Worker & Lazy Loading: Die Startseite bleibt winzig und lädt beim Öffnen
+    0 MB KI-Daten. Erst wenn aktiv auf „Automatisch entfernen“ geklickt wird,
+    lädt das Modell nach. Sowohl Download als auch Bildberechnung laufen in
+    einem Web Worker im Hintergrund, sodass die Bedienoberfläche niemals
+    einfriert.
+
+
+3. Benutzeroberfläche & Arbeitsablauf (UI/UX)
+
+
+Die Anwendung ist als fokussierte Single-Page-WebApp ohne unnötige
+Marketing-Texte aufgebaut:
+
+
+  - Minimalistischer Startscreen (bewusst ohne Beispielbilder): Nutzer sehen
+    sofort eine großzügige Drag-&-Drop-Fläche. Bilder können per Ziehen,
+    Dateiauswahl oder direkt per Strg+V / Cmd+V aus der Zwischenablage (ideal
+    für Screenshots) geladen werden. Ein dezentes Vertrauens-Badge weist bereits
+    hier darauf hin, dass alle Bilder lokal auf dem Gerät bleiben.
+  - Dunkler Editor-Arbeitsbereich (Dark Mode): Sobald ein Bild geladen ist,
+    öffnet sich nahtlos der Editor im Dark Mode, da sich helle und
+    halbtransparente Objektkanten vor dunklem Hintergrund am präzisesten
+    beurteilen lassen.
+  - Inspektions-Hilfen im Viewport: Nutzer können flüssig zoomen (Mausrad /
+    Touch-Pinch) und den Ausschnitt verschieben (Leertaste + Ziehen /
+    Zwei-Finger-Geste). Ein Vorher-/Nachher-Vergleich (Button oder Split-Slider)
+    zeigt das Original im direkten Vergleich. Besonders wichtig für saubere
+    Ergebnisse ist ein Vorschau-Hintergrund-Umschalter, mit dem der
+    freigestellte Bereich testweise über das klassische Transparenz-Schachbrett,
+    reines Schwarz, reines Weiß oder eine knallige Kontrastfarbe (z. B.
+    Neongrün) gelegt werden kann, um vergessene Farbränder sofort zu erkennen.
+
+
+4. Kernfunktionen: Formate, Entfernung & Nachbearbeitung
+
+
+  - Ein- und Ausgabe: Die App akzeptiert alle gängigen Web-Bildformate (PNG,
+    JPG/JPEG, WebP sowie optional AVIF, BMP und gerastertes SVG). Gespeichert
+    wird immer verlustfrei als PNG mit Alpha-Transparenz.
+  - Nicht-destruktive Masken-Architektur: Intern werden gelöschte Bereiche nicht
+    endgültig zerstört, sondern über eine Transparenz-Maske gesteuert. Das
+    erlaubt unbegrenztes Rückgängigmachen/Wiederherstellen (Undo/Redo) sowie
+    jederzeitiges Zurückholen versehentlich entfernter Details.
+  - Drei komplementäre Modi zur Hintergrundentfernung:
+    1.  Automatische KI-Freistellung: Erkennt Motive (Personen, Tiere, Produkte,
+        Objekte) vollautomatisch lokal im Browser.
+    2.  Zauberstab / Farb-Entfernung (Flood Fill): Entfernt weiße oder
+        andersfarbige Hintergründe per Klick. Im Standardmodus „Zusammenhängend“
+        frisst sich der Algorithmus nur von der angeklickten Stelle aus durch
+        verbundene Pixel – dadurch bleiben beispielsweise weiße T-Shirts, Augen
+        oder Highlights innerhalb des Objekts zuverlässig geschützt. Optional
+        gibt es einen „Global“-Modus sowie einen Toleranz-Regler für leichte
+        Schattenverläufe.
+    3.  Fake-Schachbrett-Entferner (Anti-Checkerboard): Viele Bilder aus dem
+        Netz besitzen keine echte Transparenz, sondern ein fest eingebranntes
+        grau-weißes Karomuster. Ein spezieller Algorithmus erkennt solche
+        periodischen Zweifarben-Raster (z. B. 8×8 oder 16×16 Pixel) und entfernt
+        sie zusammenhängend im Außenbereich, ohne dass jedes Karo einzeln
+        angeklickt werden muss.
+  - Manuelle Auswahl & Verfeinerung:
+      - Freihand-Lasso & Polygon-Lasso: Ermöglichen das gezielte Einkreisen oder
+        Abstecken gerader Kanten, wahlweise im Modus „Auswahl entfernen“ oder
+        „Auswahl schützen/behalten“.
+      - Radiergummi & Wiederherstellen-Pinsel (Restore Brush): Beide mit
+        einstellbarer Größe und Kantenweichheit (Hardness), um KI-Fehler oder
+        feine Details manuell auszubessern.
+
+
+5. Erweiterte Werkzeuge & technische Qualitäts-Features
+
+
+Um das Werkzeug im Schul- und Projektalltag richtig rund zu machen, sind
+folgende Ergänzungen vorgesehen:
+
+
+  - Kanten- & Farbkorrektur: Regler für Kantenglättung (Feathering), Kante nach
+    innen/außen verschieben (Shrink/Choke) gegen weiße oder farbige Ränder
+    („Halo-Effekt“) sowie eine Farbsaum-Entfernung (Decontaminate Colors) für
+    halbtransparente Randpixel.
+  - Workflow-Helfer: Auto-Crop / Trim (schneidet leere transparente Ränder
+    automatisch weg, optional mit einstellbarem Abstand/Padding), optionales
+    Zentrieren in gängige Seitenverhältnisse (z. B. 1:1 für Profilbilder),
+    Tastenkürzel (Shortcuts) für Desktop-Nutzer sowie bei Bedarf eine lokale
+    Stapelverarbeitung (Batch-Download als ZIP).
+  - Kreativ-Extras (exportierbar als PNG): Optionaler Schlagschatten (Drop
+    Shadow), eine Sticker-Kontur (Outline) oder das Hinterlegen einer neuen
+    Volltonfarbe, eines Farbverlaufs oder eines weiteren lokalen Bildes.
+  - Stabilität & Mobil-Tauglichkeit: Intelligentes Speicher-Management für
+    hochauflösende Smartphone-Fotos (flüssige Vorschau während der Bearbeitung,
+    Export in voller Originalauflösung) sowie Touch-/Stylus-Optimierung mit
+    einer kleinen Versatz-Lupe beim Radieren mit dem Finger.
+
+
+6. Transparenter KI-Download, produktive Wartezeit & Didaktik-Layer
+
+
+Gerade im Unterricht werden Lade- und Wartezeiten bewusst als Lernmoment
+genutzt:
+
+
+  - Transparenter Lade-Dialog mit Abbruch-Funktion: Startet der erstmalige
+    Download des KI-Modells, zeigt ein klares Statusfenster den exakten
+    Fortschritt in Megabyte und Prozent sowie den Hinweis, dass das Modell
+    einmalig in den lokalen Browser-Cache geladen wird und kein Bild das Gerät
+    verlässt. Über einen jederzeit klickbaren „Abbrechen“-Button (technisch per
+    AbortController, ohne Datenreste im Cache) lässt sich der Download sofort
+    stoppen; der Nutzer erhält dann den freundlichen Hinweis, dass Zauberstab,
+    Schachbrett-Entferner und Lasso sofort und ganz ohne Download funktionieren.
+  - Permanente Status- & Datenschutzleiste am unteren Rand: Sie zeigt dauerhaft
+    den Status (100 % lokal im Browser | 0 Bytes Bilddaten gesendet), den
+    Zustand des KI-Modells (inkl. Button zum gezielten Leeren des lokalen
+    KI-Caches), den direkten Link zum öffentlichen GitHub-Repository sowie den
+    Button zum Öffnen der Datenschutzerklärung.
+  - Aufmerksamkeits-Impuls in Wartephasen: Immer wenn das KI-Modell lädt oder
+    die lokale KI länger als ca. eine Sekunde am Bild rechnet, macht die
+    Datenschutzleiste durch ein ein- bis zweimaliges sanftes Aufleuchten
+    („Glow“) und eine kleine Sprechblase auf sich aufmerksam („Wartezeit? Schau
+    dir kurz an, was gerade wirklich mit deinen Daten passiert ↓“). Da die KI im
+    Hintergrund im Web Worker weiterarbeitet, können die SuS die Wartezeit
+    produktiv nutzen, das Datenschutz-Popup öffnen und lesen – und anschließend
+    direkt zum fertig freigestellten Bild zurückkehren. Eine Frequenzbegrenzung
+    verhindert, dass der Hinweis nach mehrmaliger Nutzung nervt.
+  - „Unter der Haube“-Infos: Kleine ?-Tooltips an den Werkzeugen erklären
+    verständlich den Unterschied zwischen klassischen Pixel-Algorithmen
+    (Zauberstab/Schachbrett) und neuronalen Netzen im Browser
+    (WebAssembly/WebGPU), ergänzt durch einen Hinweis auf den eigenen
+    „Flugmodus-Test“ bzw. die Prüfung im Netzwerk-Tab der
+    Browser-Entwicklertools (F12).
+
+
+7. Das Zwei-Spalten-Datenschutz-Popup mit GitHub-Transparenz
+
+
+Über die untere Leiste öffnet sich jederzeit ein Overlay-Modal direkt über dem
+Editor, ohne dass das aktuell bearbeitete Bild verloren geht. Auf großen
+Bildschirmen ist es zweispaltig aufgebaut, verbunden durch geschweifte Klammern
+} und Pfeile ─▶ (auf schmalen Bildschirmen klappen die Erklärungen direkt unter
+dem jeweiligen Absatz mit einem ↓-Pfeil auf):
+
+
+  - Linke Spalte (Gesetzlich vorgeschriebener Rechtstext nach DSGVO/TDDDG):
+    Enthält formell und ehrlich alle Pflichtangaben: Verantwortliche
+    Stelle/Schule, Hinweis auf technisch bedingte
+    Server-Logfiles/IP-Übermittlung durch das Hosting über GitHub Pages (USA)
+    beim Abruf der Website und der leeren KI-Dateien, Zusicherung der rein
+    lokalen Client-Side-Bildverarbeitung, Verzicht auf Tracking-Cookies (nur
+    funktionale Cache-Speicherung des KI-Modells auf Wunsch),
+    Auskunfts-/Löschrechte sowie den Verweis mit Link auf das öffentliche
+    GitHub-Repository.
+  - Rechte Spalte (Einfache Sprache, Schul-Beispiele & Vergleich „Was andere
+    machen“): Zu jedem juristischen Abschnitt steht rechts eine leicht
+    verständliche Übersetzung mit konkretem Schul-Beispiel und einem direkten
+    Vergleich zu typischen kommerziellen Websites (z. B. Cloud-Upload von Fotos,
+    Speicherung für 24 Stunden oder KI-Training, Werbe-Tracker, Cookie-Banner,
+    Account-Zwang).
+      - Eigener Punkt zum öffentlichen GitHub-Code: Auch der Verweis auf das
+        GitHub-Repository wird dort prominent erklärt – mit der Kernaussage,
+        dass der gesamte Quellcode öffentlich einsehbar ist (Open Source),
+        sodass Lehrkräfte, IT-Interessierte und SuS selbst nachprüfen können,
+        dass tatsächlich kein versteckter Upload und kein Tracking stattfinden –
+        im Gegensatz zu geschlossenen „Blackbox“-Websites anderer Anbieter.
+      - Ergänzt wird das Popup durch einen optionalen Filter (z. B.
+        „Unterschiede zu anderen Websites hervorheben“) sowie einen direkten
+        Button „Lokalen KI-Cache jetzt löschen“, um den SuS praktische Kontrolle
+        über ihren Browser-Speicher zu geben.
