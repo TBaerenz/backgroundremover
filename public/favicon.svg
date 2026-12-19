@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <clipPath id="rounded">
+      <rect x="2" y="2" width="60" height="60" rx="14" ry="14" />
+    </clipPath>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <pattern id="checker" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#1e293b" />
+      <rect width="6" height="6" fill="#334155" />
+      <rect x="6" y="6" width="6" height="6" fill="#334155" />
+    </pattern>
+  </defs>
+
+  <g clip-path="url(#rounded)">
+    <!-- Transparency checkerboard background -->
+    <rect x="0" y="0" width="64" height="64" fill="url(#checker)" />
+
+    <!-- Removed/solid side hint -->
+    <polygon points="0,0 44,0 20,64 0,64" fill="#0b0d10" />
+
+    <!-- Foreground cutout motif (circle + shoulders silhouette) -->
+    <circle cx="32" cy="24" r="10" fill="url(#accent)" />
+    <path d="M16 52c0-9 7.2-15 16-15s16 6 16 15" fill="url(#accent)" />
+
+    <!-- Crisp sparkle indicating AI / magic removal -->
+    <path d="M50 11l1.8 4.2L56 17l-4.2 1.8L50 23l-1.8-4.2L44 17l4.2-1.8z" fill="#e0f2fe" />
+  </g>
+
+  <rect x="2" y="2" width="60" height="60" rx="14" ry="14" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2" />
+</svg>
